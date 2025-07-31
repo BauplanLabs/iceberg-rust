@@ -83,6 +83,8 @@ pub(crate) mod time {
 }
 
 pub(crate) mod timestamp {
+    pub(crate) const NANOSECONDS_PER_MICROSECOND: i64 = 1_000;
+
     use super::*;
 
     pub(crate) fn datetime_to_microseconds(time: &NaiveDateTime) -> i64 {
