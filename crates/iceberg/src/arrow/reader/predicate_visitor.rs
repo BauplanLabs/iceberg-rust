@@ -42,6 +42,8 @@ use crate::expr::visitors::expression_evaluator::ExpressionEvaluatorVisitor;
 use crate::expr::{BoundPredicate, BoundReference};
 use crate::spec::{Datum, Literal, PartitionSpec, Schema, Struct};
 
+const IN_PREDICATE_LIMIT: usize = 200;
+
 /// A visitor to collect field ids from bound predicates.
 pub(super) struct CollectFieldIdVisitor {
     pub(super) field_ids: HashSet<i32>,
@@ -831,6 +833,10 @@ impl BoundPredicateVisitor for PredicateConverter<'_> {
         literals: &FnvHashSet<Datum>,
         _predicate: &BoundPredicate,
     ) -> Result<Box<PredicateResult>> {
+        if literals.len() > IN_PREDICATE_LIMIT {
+            return self.build_always_true();
+        }
+
         if let Some(idx) = self.bound_reference(reference)? {
             let literals: Vec<_> = literals
                 .iter()
@@ -861,6 +867,10 @@ impl BoundPredicateVisitor for PredicateConverter<'_> {
         literals: &FnvHashSet<Datum>,
         _predicate: &BoundPredicate,
     ) -> Result<Box<PredicateResult>> {
+        if literals.len() > IN_PREDICATE_LIMIT {
+            return self.build_always_true();
+        }
+
         if let Some(idx) = self.bound_reference(reference)? {
             let literals: Vec<_> = literals
                 .iter()
@@ -919,7 +929,8 @@ mod tests {
     use parquet::schema::types::SchemaDescriptor;
 
     use super::{
-        CollectFieldIdVisitor, PredicateConverter, constant_bool_array, residual_for_missing_fields,
+        CollectFieldIdVisitor, IN_PREDICATE_LIMIT, PredicateConverter, constant_bool_array,
+        residual_for_missing_fields,
     };
     use crate::arrow::reader::projection::build_field_id_map;
     use crate::expr::visitors::bound_predicate_visitor::visit;
@@ -1361,5 +1372,21 @@ mod tests {
             batch,
         );
         assert!(matches!(result, Err(ArrowError::CastError(_))));
+    }
+
+    #[test]
+    fn test_predicate_converter_skips_large_in_lists() {
+        const BAR: &str = "message schema { required int32 bar = 2; }";
+        let literals: Vec<_> = (0..=IN_PREDICATE_LIMIT as i32).map(Datum::int).collect();
+        for predicate in [
+            Reference::new("bar").is_in(literals.clone()),
+            Reference::new("bar").is_not_in(literals),
+        ] {
+            let column = Arc::new(Int32Array::from(vec![0, 1000])) as ArrayRef;
+            let batch = RecordBatch::try_from_iter([("bar", column)]).unwrap();
+            let result =
+                apply_predicate_to_batch(predicate, table_schema_simple(), BAR, batch).unwrap();
+            assert_eq!(result, BooleanArray::from(vec![true, true]));
+        }
     }
 }
